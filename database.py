@@ -1,8 +1,29 @@
 import os
+import shutil
 import sqlite3
+import tempfile
 from typing import Optional
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger.db")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BUNDLED_DB_PATH = os.path.join(BASE_DIR, "ledger.db")
+
+
+def _resolve_db_path() -> str:
+    env_path = os.environ.get("LEDGER_DB_PATH")
+    if env_path:
+        return env_path
+
+    # Vercel serverless functions have a read-only deployment directory; use temp storage there.
+    if os.environ.get("VERCEL") or not os.access(BASE_DIR, os.W_OK):
+        tmp_db = os.path.join(tempfile.gettempdir(), "ledger.db")
+        if not os.path.exists(tmp_db) and os.path.exists(BUNDLED_DB_PATH):
+            shutil.copy2(BUNDLED_DB_PATH, tmp_db)
+        return tmp_db
+
+    return BUNDLED_DB_PATH
+
+
+DB_PATH = _resolve_db_path()
 
 
 def get_connection():
