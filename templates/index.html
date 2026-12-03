@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ledger Bookkeeping</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col">
+
+    <!-- Header -->
+    <header class="bg-gradient-to-r from-blue-900 to-indigo-900 text-white shadow-md">
+        <div class="max-w-5xl mx-auto px-4 py-4 flex flex-col sm:flex-row justify-between items-center gap-3">
+            <div class="flex items-center gap-3">
+                <div class="bg-white/10 p-2.5 rounded-xl border border-white/20">
+                    <i class="fa-solid fa-book-journal-whills text-2xl text-blue-300"></i>
+                </div>
+                <div>
+                    <h1 class="text-2xl font-bold tracking-tight">Ledger Manager</h1>
+                    <p class="text-xs text-blue-200">Monthly &amp; Company-wise Debit / Credit</p>
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="openAddEntryModal()" class="bg-emerald-500 hover:bg-emerald-600 text-white text-xs sm:text-sm px-4 py-2 rounded-lg font-bold shadow transition flex items-center gap-2">
+                    <i class="fa-solid fa-plus"></i> New Entry
+                </button>
+                <a href="/download-month-company-summary?month={{ active_month }}" class="bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm px-3.5 py-2 rounded-lg font-medium transition flex items-center gap-2 border border-white/20">
+                    <i class="fa-solid fa-file-csv"></i> Month CSV
+                </a>
+                <a href="/download-all-entries?month={{ active_month }}" class="bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm px-3.5 py-2 rounded-lg font-medium transition flex items-center gap-2 border border-white/20">
+                    <i class="fa-solid fa-download"></i> Entries CSV
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="max-w-5xl mx-auto px-4 py-6 flex-1 w-full space-y-6">
+
+        <!-- Notifications -->
+        {% if message %}
+        <div id="alertBox" class="bg-emerald-50 border border-emerald-300 text-emerald-800 px-4 py-3 rounded-xl flex items-center justify-between shadow-sm">
+            <div class="flex items-center gap-2 font-medium text-sm">
+                <i class="fa-solid fa-circle-check text-emerald-600 text-lg"></i>
+                <span>{{ message }}</span>
+            </div>
+            <button onclick="document.getElementById('alertBox').remove()" class="text-emerald-700 hover:text-emerald-900 text-lg font-bold">&times;</button>
+        </div>
+        {% endif %}
+
+        {% if error %}
+        <div id="errorBox" class="bg-red-50 border border-red-300 text-red-800 px-4 py-3 rounded-xl flex items-center justify-between shadow-sm">
+            <div class="flex items-center gap-2 font-medium text-sm">
+                <i class="fa-solid fa-triangle-exclamation text-red-600 text-lg"></i>
+                <span>{{ error }}</span>
+            </div>
+            <button onclick="document.getElementById('errorBox').remove()" class="text-red-700 hover:text-red-900 text-lg font-bold">&times;</button>
+        </div>
+        {% endif %}
+
+        <!-- Top Month Selector Bar -->
+        <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:px-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
+                    <i class="fa-regular fa-calendar-days text-lg"></i>
+                </div>
+                <div>
+                    <div class="text-xs font-bold uppercase tracking-wider text-slate-400">Selected Month</div>
+                    <div class="text-lg font-extrabold text-slate-800">
+                        {% if active_month == 'all' %}
+                            All Months
+                        {% else %}
+                            {{ active_month }}
+                            {% if active_month == current_month %}
+                            <span class="ml-1.5 text-xs font-semibold bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">Current Month</span>
+                            {% endif %}
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+
+            <form method="GET" action="/" class="flex items-center gap-2 w-full sm:w-auto">
+                <label for="monthSelect" class="text-xs font-semibold text-slate-500 whitespace-nowrap">Change Month:</label>
+                <select id="monthSelect" name="month" onchange="this.form.submit()"
+                        class="flex-1 sm:flex-initial text-sm px-3.5 py-2 border border-slate-300 rounded-xl bg-white font-semibold text-slate-700 focus:ring-2 focus:ring-blue-500 outline-none">
+                    {% for m in available_months %}
+                    <option value="{{ m }}" {% if m == active_month %}selected{% endif %}>
+                        {{ m }}{% if m == current_month %} (Current){% endif %}
+                    </option>
+                    {% endfor %}
+                    <option value="all" {% if active_month == 'all' %}selected{% endif %}>All Months</option>
+                </select>
+            </form>
+        </div>
+
+        <!-- Selected Month Total Debit & Credit -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+                <div class="flex items-center justify-between text-slate-500 mb-2">
+                    <span class="text-xs font-bold uppercase tracking-wider">
+                        Total Debit ({% if active_month == 'all' %}All Months{% else %}{{ active_month }}{% endif %})
+                    </span>
+                    <div class="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center">
+                        <i class="fa-solid fa-arrow-down text-lg"></i>
+                    </div>
+                </div>
+                <div class="text-2xl md:text-3xl font-extrabold text-red-700">
+                    {{ "{:,.2f}".format(month_totals.total_debit) }}
+                </div>
+                <p class="text-xs text-slate-400 mt-1">{{ month_totals.total_entries }} Entries &bull; {{ company_rows|length }} Companies</p>
+            </div>
+
+            <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+                <div class="flex items-center justify-between text-slate-500 mb-2">
+                    <span class="text-xs font-bold uppercase tracking-wider">
+                        Total Credit ({% if active_month == 'all' %}All Months{% else %}{{ active_month }}{% endif %})
+                    </span>
+                    <div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                        <i class="fa-solid fa-arrow-up text-lg"></i>
+                    </div>
+                </div>
+                <div class="text-2xl md:text-3xl font-extrabold text-emerald-700">
+                    {{ "{:,.2f}".format(month_totals.total_credit) }}
+                </div>
+                <p class="text-xs text-slate-400 mt-1">{{ month_totals.total_entries }} Entries &bull; {{ company_rows|length }} Companies</p>
+            </div>
+        </div>
+
+        <!-- Companies List for Selected Month -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div class="px-6 py-4 bg-slate-50/70 border-b border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div>
+                    <h2 class="font-bold text-lg text-slate-800">Companies</h2>
+                    <p class="text-xs text-slate-500">Click any company row to view every entry in a pop-up</p>
+                </div>
+                <div class="flex items-center gap-2 w-full sm:w-auto">
+                    <input type="text" id="companySearchInput" onkeyup="filterCompanyTable()" placeholder="Search company..."
+                           class="w-full sm:w-56 text-xs sm:text-sm px-3.5 py-2 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500">
+                    <button type="button" onclick="openAddEntryModal()" class="bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl whitespace-nowrap transition">
+                        + New Entry
+                    </button>
+                </div>
+            </div>
+
+            {% if company_rows %}
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                        <tr class="bg-slate-100/75 text-slate-600 text-xs uppercase tracking-wider font-bold border-b border-slate-200">
+                            <th class="py-3.5 px-6">Company Name</th>
+                            <th class="py-3.5 px-6 text-right">Total Debit</th>
+                            <th class="py-3.5 px-6 text-right">Total Credit</th>
+                            <th class="py-3.5 px-6 text-center">Entries</th>
+                            <th class="py-3.5 px-6 text-right"></th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 text-sm">
+                        {% for row in company_rows %}
+                        <tr onclick="openCompanyPopup({{ row.company_id }})"
+                            class="company-row hover:bg-blue-50/70 transition cursor-pointer group">
+                            <td class="py-4 px-6 font-bold text-slate-800 company-name-cell">
+                                <span class="inline-flex items-center gap-2.5 group-hover:text-blue-700">
+                                    <i class="fa-regular fa-building text-blue-500"></i>
+                                    {{ row.company_name }}
+                                </span>
+                            </td>
+                            <td class="py-4 px-6 text-right font-semibold text-red-600">
+                                {{ "{:,.2f}".format(row.total_debit) }}
+                            </td>
+                            <td class="py-4 px-6 text-right font-semibold text-emerald-600">
+                                {{ "{:,.2f}".format(row.total_credit) }}
+                            </td>
+                            <td class="py-4 px-6 text-center">
+                                <span class="bg-slate-100 group-hover:bg-blue-100 text-slate-700 group-hover:text-blue-800 text-xs px-2.5 py-1 rounded-full font-semibold">
+                                    {{ row.total_entries }}
+                                </span>
+                            </td>
+                            <td class="py-4 px-6 text-right text-xs font-semibold text-slate-400 group-hover:text-blue-600 whitespace-nowrap">
+                                View Entries <i class="fa-solid fa-chevron-right ml-1 text-[10px]"></i>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="text-center py-14 text-slate-400">
+                <i class="fa-solid fa-receipt text-4xl mb-3 block"></i>
+                <p class="font-medium text-slate-600">No entries recorded for {% if active_month == 'all' %}any month{% else %}{{ active_month }}{% endif %} yet.</p>
+                <button type="button" onclick="openAddEntryModal()" class="mt-4 bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold px-4 py-2 rounded-xl transition">
+                    + Add First Entry
+                </button>
+            </div>
+            {% endif %}
+        </div>
+
+    </main>
+
+    <!-- POP-UP 1: Company Entries Modal -->
+    <div id="companyModal" class="fixed inset-0 bg-slate-900/60 hidden items-center justify-center p-3 sm:p-6 z-40" onclick="if (event.target === this) closeCompanyPopup()">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden">
+            <!-- Modal Header -->
+            <div class="px-6 py-4 bg-gradient-to-r from-blue-900 to-indigo-900 text-white flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div>
+                    <div class="flex items-center gap-2.5">
+                        <i class="fa-regular fa-building text-blue-300"></i>
+                        <h3 id="popupCompanyName" class="text-xl font-bold">Company</h3>
+                        <span id="popupMonthBadge" class="text-xs bg-white/15 px-2.5 py-0.5 rounded-full font-semibold"></span>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="popupAddForCompanyBtn" class="bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg transition">
+                        + Add Entry
+                    </button>
+                    <a id="popupDownloadCsvBtn" href="#" class="bg-white/15 hover:bg-white/25 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition flex items-center gap-1.5">
+                        <i class="fa-solid fa-download"></i> CSV
+                    </a>
+                    <button type="button" onclick="closeCompanyPopup()" class="text-white/80 hover:text-white text-2xl leading-none px-1">&times;</button>
+                </div>
+            </div>
+
+            <!-- Modal Totals & Rename Bar -->
+            <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                <div class="flex flex-wrap items-center gap-5">
+                    <div>
+                        <div class="text-[11px] font-bold uppercase text-slate-400">Company Debit</div>
+                        <div id="popupTotalDebit" class="text-xl font-extrabold text-red-600">0.00</div>
+                    </div>
+                    <div class="h-8 w-px bg-slate-200 hidden sm:block"></div>
+                    <div>
+                        <div class="text-[11px] font-bold uppercase text-slate-400">Company Credit</div>
+                        <div id="popupTotalCredit" class="text-xl font-extrabold text-emerald-600">0.00</div>
+                    </div>
+                    <div class="h-8 w-px bg-slate-200 hidden sm:block"></div>
+                    <div>
+                        <div class="text-[11px] font-bold uppercase text-slate-400">Entries</div>
+                        <div id="popupTotalEntries" class="text-xl font-extrabold text-slate-700">0</div>
+                    </div>
+                </div>
+
+                <form id="popupRenameForm" method="POST" class="flex items-center gap-1.5">
+                    <input type="hidden" name="return_month" value="{{ active_month }}">
+                    <input type="text" name="new_name" id="popupRenameInput" required placeholder="Rename company..."
+                           class="text-xs px-3 py-1.5 border border-slate-300 rounded-lg bg-white w-40">
+                    <button type="submit" class="text-xs bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold px-3 py-1.5 rounded-lg">
+                        Rename
+                    </button>
+                </form>
+            </div>
+
+            <!-- Modal Entries Table -->
+            <div class="flex-1 overflow-y-auto p-4 sm:p-6">
+                <div id="popupLoading" class="text-center py-10 text-slate-400 text-sm hidden">Loading entries...</div>
+                <div id="popupEntriesContainer" class="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table class="w-full text-left border-collapse text-sm">
+                        <thead>
+                            <tr class="bg-slate-100 text-slate-600 text-xs uppercase font-bold border-b border-slate-200">
+                                <th class="py-3 px-4">Date</th>
+                                <th class="py-3 px-4">Description</th>
+                                <th class="py-3 px-4 text-center">Type</th>
+                                <th class="py-3 px-4 text-right">Amount</th>
+                                <th class="py-3 px-4 text-center">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="popupEntriesBody" class="divide-y divide-slate-100"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- POP-UP 2: New Entry Modal -->
+    <div id="addEntryModal" class="fixed inset-0 bg-slate-900/60 hidden items-center justify-center p-4 z-50" onclick="if (event.target === this) closeAddEntryModal()">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 border border-slate-200">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+                <h3 class="text-lg font-bold text-slate-800 flex items-center gap-2">
+                    <span class="p-1.5 bg-blue-50 text-blue-700 rounded-lg"><i class="fa-solid fa-pen-to-square"></i></span>
+                    Add New Entry
+                </h3>
+                <button type="button" onclick="closeAddEntryModal()" class="text-slate-400 hover:text-slate-700 text-2xl leading-none">&times;</button>
+            </div>
+
+            <form action="/add-entry" method="POST" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Date</label>
+                    <input type="date" name="entry_date" value="{{ today }}" required
+                           class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Company</label>
+                    <select name="company_id" id="companySelect" onchange="toggleNewCompanyInput()"
+                            class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+                        {% for c in companies %}
+                        <option value="{{ c.id }}">{{ c.name }}</option>
+                        {% endfor %}
+                        <option value="new" {% if not companies %}selected{% endif %}>+ Add New Company...</option>
+                    </select>
+                    <div id="newCompanyWrapper" class="mt-2 {% if companies %}hidden{% endif %}">
+                        <input type="text" name="new_company_name" id="newCompanyInput"
+                               placeholder="Enter new company name (e.g. ABC Traders)"
+                               class="w-full px-3.5 py-2 border border-blue-300 bg-blue-50/40 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Item / Description</label>
+                    <textarea name="description" rows="2" placeholder="e.g. 5 Cartons Oil, Spare Parts, Payment"
+                              class="w-full px-3.5 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none"></textarea>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1.5">Transaction Type</label>
+                    <div class="grid grid-cols-2 gap-3">
+                        <label class="flex items-center justify-center gap-2 p-3 border-2 rounded-xl cursor-pointer transition border-slate-200 hover:border-red-400 has-[:checked]:border-red-600 has-[:checked]:bg-red-50/60">
+                            <input type="radio" name="amount_type" value="debit" required checked class="w-4 h-4 accent-red-600">
+                            <span class="font-bold text-red-700 text-sm"><i class="fa-solid fa-arrow-trend-down mr-1"></i> DEBIT</span>
+                        </label>
+                        <label class="flex items-center justify-center gap-2 p-3 border-2 rounded-xl cursor-pointer transition border-slate-200 hover:border-emerald-400 has-[:checked]:border-emerald-600 has-[:checked]:bg-emerald-50/60">
+                            <input type="radio" name="amount_type" value="credit" required class="w-4 h-4 accent-emerald-600">
+                            <span class="font-bold text-emerald-700 text-sm"><i class="fa-solid fa-arrow-trend-up mr-1"></i> CREDIT</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Amount (PKR)</label>
+                    <input type="number" step="0.01" min="0.01" name="amount" placeholder="0.00" required
+                           class="w-full px-3.5 py-2.5 text-lg font-semibold border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" onclick="closeAddEntryModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-100">Cancel</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold shadow">Save Entry</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- POP-UP 3: Edit Entry Modal -->
+    <div id="editModal" class="fixed inset-0 bg-slate-900/60 hidden items-center justify-center p-4 z-50" onclick="if (event.target === this) closeEditModal()">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 border border-slate-200">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+                <h3 class="text-lg font-bold text-slate-800">Edit Entry</h3>
+                <button type="button" onclick="closeEditModal()" class="text-slate-400 hover:text-slate-700 text-2xl leading-none">&times;</button>
+            </div>
+            <form id="editForm" method="POST" class="space-y-4">
+                <input type="hidden" name="return_month" value="{{ active_month }}">
+                <input type="hidden" name="return_company_id" id="editReturnCompanyId" value="">
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Date</label>
+                    <input type="date" name="entry_date" id="editDate" required class="w-full px-3.5 py-2 border border-slate-300 rounded-xl">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Company</label>
+                    <select name="company_id" id="editCompanyId" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl bg-white">
+                        {% for c in companies %}
+                        <option value="{{ c.id }}">{{ c.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Description</label>
+                    <textarea name="description" id="editDescription" rows="2" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl"></textarea>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">Type</label>
+                        <select name="amount_type" id="editAmountType" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl bg-white">
+                            <option value="debit">DEBIT</option>
+                            <option value="credit">CREDIT</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">Amount (PKR)</label>
+                        <input type="number" step="0.01" min="0.01" name="amount" id="editAmount" required class="w-full px-3.5 py-2 border border-slate-300 rounded-xl">
+                    </div>
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" onclick="closeEditModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-100">Cancel</button>
+                    <button type="submit" class="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold">Save Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Footer -->
+    <footer class="bg-white border-t border-slate-200 py-3 text-center text-xs text-slate-400">
+        Ledger Bookkeeping App &bull; Local SQLite Storage &bull; Path: <span class="font-mono text-slate-500">D:\ledger</span>
+    </footer>
+
+    <script>
+        const ACTIVE_MONTH = "{{ active_month }}";
+        const AUTO_OPEN_COMPANY_ID = {{ open_company_id if open_company_id else 'null' }};
+        let currentPopupEntries = [];
+
+        function formatMoney(val) {
+            return Number(val || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text ?? '';
+            return div.innerHTML;
+        }
+
+        function filterCompanyTable() {
+            const query = (document.getElementById('companySearchInput')?.value || '').toLowerCase();
+            document.querySelectorAll('.company-row').forEach(row => {
+                const name = row.querySelector('.company-name-cell').innerText.toLowerCase();
+                row.style.display = name.includes(query) ? '' : 'none';
+            });
+        }
+
+        function toggleNewCompanyInput() {
+            const select = document.getElementById('companySelect');
+            const wrapper = document.getElementById('newCompanyWrapper');
+            const input = document.getElementById('newCompanyInput');
+            if (!select || !wrapper || !input) return;
+
+            if (select.value === 'new') {
+                wrapper.classList.remove('hidden');
+                input.required = true;
+            } else {
+                wrapper.classList.add('hidden');
+                input.required = false;
+            }
+        }
+
+        function openAddEntryModal(preselectCompanyId = null) {
+            const modal = document.getElementById('addEntryModal');
+            const select = document.getElementById('companySelect');
+            if (preselectCompanyId && select) {
+                select.value = String(preselectCompanyId);
+            }
+            toggleNewCompanyInput();
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeAddEntryModal() {
+            const modal = document.getElementById('addEntryModal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        async function openCompanyPopup(companyId) {
+            const modal = document.getElementById('companyModal');
+            const loading = document.getElementById('popupLoading');
+            const container = document.getElementById('popupEntriesContainer');
+            const tbody = document.getElementById('popupEntriesBody');
+
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            loading.classList.remove('hidden');
+            container.classList.add('hidden');
+            tbody.innerHTML = '';
+
+            try {
+                const res = await fetch(`/api/company-entries?company_id=${companyId}&month=${encodeURIComponent(ACTIVE_MONTH)}`);
+                if (!res.ok) throw new Error('Failed to load company entries');
+                const data = await res.json();
+                currentPopupEntries = data.entries || [];
+
+                document.getElementById('popupCompanyName').textContent = data.company_name;
+                document.getElementById('popupMonthBadge').textContent = data.month === 'all' ? 'All Months' : data.month;
+                document.getElementById('popupTotalDebit').textContent = formatMoney(data.total_debit);
+                document.getElementById('popupTotalCredit').textContent = formatMoney(data.total_credit);
+                document.getElementById('popupTotalEntries').textContent = data.total_entries;
+
+                document.getElementById('popupRenameForm').action = `/rename-company/${data.company_id}`;
+                document.getElementById('popupRenameInput').value = data.company_name;
+                document.getElementById('popupDownloadCsvBtn').href = `/download-company-ledger/${data.company_id}?month=${encodeURIComponent(ACTIVE_MONTH)}`;
+                document.getElementById('popupAddForCompanyBtn').onclick = () => {
+                    closeCompanyPopup();
+                    openAddEntryModal(data.company_id);
+                };
+
+                if (currentPopupEntries.length === 0) {
+                    tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-slate-400">No entries found for this period.</td></tr>`;
+                } else {
+                    tbody.innerHTML = currentPopupEntries.map((e, idx) => {
+                        const isDebit = e.amount_type === 'debit';
+                        const badgeClass = isDebit ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700';
+                        const amountClass = isDebit ? 'text-red-600' : 'text-emerald-600';
+                        return `
+                            <tr class="hover:bg-slate-50">
+                                <td class="py-3 px-4 font-medium text-slate-700 whitespace-nowrap">${escapeHtml(e.entry_date)}</td>
+                                <td class="py-3 px-4 text-slate-600">${escapeHtml(e.description || '-')}</td>
+                                <td class="py-3 px-4 text-center whitespace-nowrap">
+                                    <span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${badgeClass}">
+                                        ${escapeHtml(e.amount_type.toUpperCase())}
+                                    </span>
+                                </td>
+                                <td class="py-3 px-4 text-right font-bold whitespace-nowrap ${amountClass}">
+                                    ${formatMoney(e.amount)}
+                                </td>
+                                <td class="py-3 px-4 text-center whitespace-nowrap">
+                                    <button type="button" onclick="openEditModalByIndex(${idx})" class="text-slate-400 hover:text-blue-600 p-1 mr-1" title="Edit Entry">
+                                        <i class="fa-regular fa-pen-to-square"></i>
+                                    </button>
+                                    <form action="/delete-entry/${e.id}" method="POST" class="inline" onsubmit="return confirm('Are you sure you want to delete this entry?');">
+                                        <input type="hidden" name="return_month" value="${escapeHtml(ACTIVE_MONTH)}">
+                                        <input type="hidden" name="return_company_id" value="${data.company_id}">
+                                        <button type="submit" class="text-slate-400 hover:text-red-600 p-1" title="Delete Entry">
+                                            <i class="fa-regular fa-trash-can"></i>
+                                        </button>
+                                    </form>
+                                </td>
+                            </tr>
+                        `;
+                    }).join('');
+                }
+            } catch (err) {
+                tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-red-600">Could not load entries. Please try again.</td></tr>`;
+            } finally {
+                loading.classList.add('hidden');
+                container.classList.remove('hidden');
+            }
+        }
+
+        function closeCompanyPopup() {
+            const modal = document.getElementById('companyModal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function openEditModalByIndex(idx) {
+            const entry = currentPopupEntries[idx];
+            if (!entry) return;
+            document.getElementById('editForm').action = '/edit-entry/' + entry.id;
+            document.getElementById('editReturnCompanyId').value = entry.company_id;
+            document.getElementById('editDate').value = entry.entry_date;
+            document.getElementById('editCompanyId').value = entry.company_id;
+            document.getElementById('editDescription').value = entry.description || '';
+            document.getElementById('editAmountType').value = entry.amount_type;
+            document.getElementById('editAmount').value = entry.amount;
+
+            const modal = document.getElementById('editModal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeEditModal() {
+            const modal = document.getElementById('editModal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                closeEditModal();
+                closeAddEntryModal();
+                closeCompanyPopup();
+            }
+        });
+
+        toggleNewCompanyInput();
+        if (AUTO_OPEN_COMPANY_ID) {
+            openCompanyPopup(AUTO_OPEN_COMPANY_ID);
+        }
+    </script>
+</body>
+</html>
