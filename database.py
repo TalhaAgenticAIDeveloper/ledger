@@ -3,6 +3,7 @@ import shutil
 import sqlite3
 import tempfile
 from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BUNDLED_DB_PATH = os.path.join(BASE_DIR, "ledger.db")
@@ -15,12 +16,18 @@ def _get_database_url() -> str:
         or os.environ.get("POSTGRES_PRISMA_URL")
         or ""
     ).strip()
+    if not url:
+        return ""
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
-    if url and "sslmode=" not in url and "localhost" not in url and "127.0.0.1" not in url:
-        separator = "&" if "?" in url else "?"
-        url = f"{url}{separator}sslmode=require"
-    return url
+
+    parsed = urlparse(url)
+    query_params = [(k, v) for k, v in parse_qsl(parsed.query) if k.lower() != "channel_binding"]
+    has_ssl = any(k.lower() == "sslmode" for k, _ in query_params)
+    if not has_ssl and parsed.hostname not in ("localhost", "127.0.0.1"):
+        query_params.append(("sslmode", "require"))
+
+    return urlunparse(parsed._replace(query=urlencode(query_params)))
 
 
 def _resolve_db_path() -> str:
