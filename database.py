@@ -8,12 +8,27 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BUNDLED_DB_PATH = os.path.join(BASE_DIR, "ledger.db")
 
 
+def _get_database_url() -> str:
+    url = (
+        os.environ.get("POSTGRES_URL")
+        or os.environ.get("DATABASE_URL")
+        or os.environ.get("POSTGRES_PRISMA_URL")
+        or ""
+    ).strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url and "sslmode=" not in url and "localhost" not in url and "127.0.0.1" not in url:
+        separator = "&" if "?" in url else "?"
+        url = f"{url}{separator}sslmode=require"
+    return url
+
+
 def _resolve_db_path() -> str:
     env_path = os.environ.get("LEDGER_DB_PATH")
     if env_path:
         return env_path
 
-    # Vercel serverless functions have a read-only deployment directory; use temp storage there.
+    # Vercel serverless functions have a read-only deployment directory; use temp storage as fallback.
     if os.environ.get("VERCEL") or not os.access(BASE_DIR, os.W_OK):
         tmp_db = os.path.join(tempfile.gettempdir(), "ledger.db")
         if not os.path.exists(tmp_db) and os.path.exists(BUNDLED_DB_PATH):
@@ -24,14 +39,37 @@ def _resolve_db_path() -> str:
     return BUNDLED_DB_PATH
 
 
-DB_PATH = _resolve_db_path()
+DATABASE_URL = _get_database_url()
+USE_POSTGRES = bool(DATABASE_URL)
+PH = "%s" if USE_POSTGRES else "?"
+DB_PATH = "postgresql" if USE_POSTGRES else _resolve_db_path()
+
+
+def is_persistent_storage() -> bool:
+    if USE_POSTGRES:
+        return True
+    return not bool(os.environ.get("VERCEL"))
 
 
 def get_connection():
+    if USE_POSTGRES:
+        import psycopg2
+        from psycopg2.extras import RealDictCursor
+
+        return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def _insert_returning_id(cursor, sql: str, params: tuple) -> int:
+    if USE_POSTGRES:
+        cursor.execute(sql + " RETURNING id", params)
+        return int(cursor.fetchone()["id"])
+    cursor.execute(sql, params)
+    return int(cursor.lastrowid)
 
 
 def normalize_name(name: str) -> str:
@@ -39,7 +77,7 @@ def normalize_name(name: str) -> str:
     return " ".join((name or "").strip().split())
 
 
-def get_or_create_company(name: str, conn: Optional[sqlite3.Connection] = None) -> tuple[int, str]:
+def get_or_create_company(name: str, conn=None) -> tuple[int, str]:
     clean_name = normalize_name(name)
     if not clean_name:
         raise ValueError("Company name cannot be empty")
@@ -51,17 +89,21 @@ def get_or_create_company(name: str, conn: Optional[sqlite3.Connection] = None) 
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, name FROM companies WHERE name = ? COLLATE NOCASE",
+            f"SELECT id, name FROM companies WHERE LOWER(name) = LOWER({PH})",
             (clean_name,),
         )
         existing = cursor.fetchone()
         if existing:
-            return existing["id"], existing["name"]
+            return int(existing["id"]), existing["name"]
 
-        cursor.execute("INSERT INTO companies (name) VALUES (?)", (clean_name,))
+        new_id = _insert_returning_id(
+            cursor,
+            f"INSERT INTO companies (name) VALUES ({PH})",
+            (clean_name,),
+        )
         if owns_conn:
             conn.commit()
-        return cursor.lastrowid, clean_name
+        return new_id, clean_name
     finally:
         if owns_conn:
             conn.close()
@@ -71,44 +113,68 @@ def init_db():
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS companies (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS entries (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                entry_date TEXT NOT NULL,
-                company_id INTEGER REFERENCES companies(id) ON UPDATE CASCADE ON DELETE RESTRICT,
-                company_name TEXT NOT NULL,
-                description TEXT,
-                amount_type TEXT CHECK(amount_type IN ('debit', 'credit')) NOT NULL,
-                amount REAL NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-
-        # Auto-migrate older databases that lack entries.company_id
-        columns = {row["name"] for row in cursor.execute("PRAGMA table_info(entries)").fetchall()}
-        if "company_id" not in columns:
+        if USE_POSTGRES:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS companies (
+                    id SERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
             cursor.execute(
-                "ALTER TABLE entries ADD COLUMN company_id INTEGER REFERENCES companies(id)"
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_lower_name ON companies (LOWER(name))"
             )
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS entries (
+                    id SERIAL PRIMARY KEY,
+                    entry_date TEXT NOT NULL,
+                    company_id INTEGER REFERENCES companies(id) ON UPDATE CASCADE ON DELETE RESTRICT,
+                    company_name TEXT NOT NULL,
+                    description TEXT,
+                    amount_type TEXT CHECK(amount_type IN ('debit', 'credit')) NOT NULL,
+                    amount DOUBLE PRECISION NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+        else:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS companies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS entries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_date TEXT NOT NULL,
+                    company_id INTEGER REFERENCES companies(id) ON UPDATE CASCADE ON DELETE RESTRICT,
+                    company_name TEXT NOT NULL,
+                    description TEXT,
+                    amount_type TEXT CHECK(amount_type IN ('debit', 'credit')) NOT NULL,
+                    amount REAL NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
 
-        # Backfill any legacy rows missing company_id
-        unlinked = cursor.execute(
-            "SELECT id, company_name FROM entries WHERE company_id IS NULL"
-        ).fetchall()
-        for row in unlinked:
-            comp_id, canonical_name = get_or_create_company(row["company_name"] or "Unknown", conn=conn)
-            cursor.execute(
-                "UPDATE entries SET company_id = ?, company_name = ? WHERE id = ?",
-                (comp_id, canonical_name, row["id"]),
-            )
+            # Auto-migrate older SQLite databases that lack entries.company_id
+            columns = {row["name"] for row in cursor.execute("PRAGMA table_info(entries)").fetchall()}
+            if "company_id" not in columns:
+                cursor.execute(
+                    "ALTER TABLE entries ADD COLUMN company_id INTEGER REFERENCES companies(id)"
+                )
+
+            unlinked = cursor.execute(
+                "SELECT id, company_name FROM entries WHERE company_id IS NULL"
+            ).fetchall()
+            for row in unlinked:
+                comp_id, canonical_name = get_or_create_company(
+                    row["company_name"] or "Unknown", conn=conn
+                )
+                cursor.execute(
+                    f"UPDATE entries SET company_id = {PH}, company_name = {PH} WHERE id = {PH}",
+                    (comp_id, canonical_name, row["id"]),
+                )
 
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(entry_date)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_entries_company_id ON entries(company_id)")
@@ -120,10 +186,18 @@ def init_db():
 def get_all_companies() -> list[dict]:
     conn = get_connection()
     try:
-        rows = conn.execute(
-            "SELECT id, name, created_at FROM companies ORDER BY name COLLATE NOCASE ASC"
-        ).fetchall()
-        return [dict(r) for r in rows]
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, name, created_at FROM companies ORDER BY LOWER(name) ASC"
+        )
+        rows = cursor.fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            if d.get("created_at") is not None:
+                d["created_at"] = str(d["created_at"])
+            result.append(d)
+        return result
     finally:
         conn.close()
 
@@ -136,18 +210,25 @@ def rename_company(company_id: int, new_name: str) -> str:
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        existing = cursor.execute(
-            "SELECT id FROM companies WHERE name = ? COLLATE NOCASE AND id != ?",
+        cursor.execute(
+            f"SELECT id FROM companies WHERE LOWER(name) = LOWER({PH}) AND id != {PH}",
             (clean_name, company_id),
-        ).fetchone()
+        )
+        existing = cursor.fetchone()
         if existing:
             raise ValueError(f"Company '{clean_name}' already exists")
 
-        cursor.execute("UPDATE companies SET name = ? WHERE id = ?", (clean_name, company_id))
+        cursor.execute(
+            f"UPDATE companies SET name = {PH} WHERE id = {PH}",
+            (clean_name, company_id),
+        )
         if cursor.rowcount == 0:
             raise ValueError("Company not found")
 
-        cursor.execute("UPDATE entries SET company_name = ? WHERE company_id = ?", (clean_name, company_id))
+        cursor.execute(
+            f"UPDATE entries SET company_name = {PH} WHERE company_id = {PH}",
+            (clean_name, company_id),
+        )
         conn.commit()
         return clean_name
     finally:
@@ -166,20 +247,22 @@ def add_entry(
     try:
         cursor = conn.cursor()
         if company_id:
-            comp = cursor.execute(
-                "SELECT id, name FROM companies WHERE id = ?",
+            cursor.execute(
+                f"SELECT id, name FROM companies WHERE id = {PH}",
                 (company_id,),
-            ).fetchone()
+            )
+            comp = cursor.fetchone()
             if not comp:
                 raise ValueError("Selected company does not exist")
-            resolved_id, resolved_name = comp["id"], comp["name"]
+            resolved_id, resolved_name = int(comp["id"]), comp["name"]
         else:
             resolved_id, resolved_name = get_or_create_company(company_name or "", conn=conn)
 
-        cursor.execute(
-            """
+        new_id = _insert_returning_id(
+            cursor,
+            f"""
             INSERT INTO entries (entry_date, company_id, company_name, description, amount_type, amount)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES ({PH}, {PH}, {PH}, {PH}, {PH}, {PH})
             """,
             (
                 entry_date.strip(),
@@ -191,7 +274,7 @@ def add_entry(
             ),
         )
         conn.commit()
-        return cursor.lastrowid
+        return new_id
     finally:
         conn.close()
 
@@ -209,21 +292,22 @@ def update_entry(
     try:
         cursor = conn.cursor()
         if company_id:
-            comp = cursor.execute(
-                "SELECT id, name FROM companies WHERE id = ?",
+            cursor.execute(
+                f"SELECT id, name FROM companies WHERE id = {PH}",
                 (company_id,),
-            ).fetchone()
+            )
+            comp = cursor.fetchone()
             if not comp:
                 raise ValueError("Selected company does not exist")
-            resolved_id, resolved_name = comp["id"], comp["name"]
+            resolved_id, resolved_name = int(comp["id"]), comp["name"]
         else:
             resolved_id, resolved_name = get_or_create_company(company_name or "", conn=conn)
 
         cursor.execute(
-            """
+            f"""
             UPDATE entries
-            SET entry_date = ?, company_id = ?, company_name = ?, description = ?, amount_type = ?, amount = ?
-            WHERE id = ?
+            SET entry_date = {PH}, company_id = {PH}, company_name = {PH}, description = {PH}, amount_type = {PH}, amount = {PH}
+            WHERE id = {PH}
             """,
             (
                 entry_date.strip(),
@@ -245,7 +329,7 @@ def delete_entry(entry_id: int) -> bool:
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
+        cursor.execute(f"DELETE FROM entries WHERE id = {PH}", (entry_id,))
         conn.commit()
         return cursor.rowcount > 0
     finally:
@@ -261,25 +345,29 @@ def get_entries(
 ) -> list[dict]:
     conn = get_connection()
     try:
+        cursor = conn.cursor()
         conditions = []
         params = []
 
         if month and month != "all":
-            conditions.append("strftime('%Y-%m', e.entry_date) = ?")
+            conditions.append(f"SUBSTR(e.entry_date, 1, 7) = {PH}")
             params.append(month.strip())
         if company_id:
-            conditions.append("e.company_id = ?")
+            conditions.append(f"e.company_id = {PH}")
             params.append(company_id)
         if amount_type and amount_type.lower() in ("debit", "credit"):
-            conditions.append("e.amount_type = ?")
+            conditions.append(f"e.amount_type = {PH}")
             params.append(amount_type.lower())
         if search and search.strip():
             like_val = f"%{search.strip()}%"
-            conditions.append("(COALESCE(c.name, e.company_name) LIKE ? OR COALESCE(e.description, '') LIKE ?)")
+            conditions.append(
+                f"(LOWER(COALESCE(c.name, e.company_name)) LIKE LOWER({PH}) "
+                f"OR LOWER(COALESCE(e.description, '')) LIKE LOWER({PH}))"
+            )
             params.extend([like_val, like_val])
 
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-        limit_clause = "LIMIT ?" if limit is not None else ""
+        limit_clause = f"LIMIT {PH}" if limit is not None else ""
         if limit is not None:
             params.append(limit)
 
@@ -287,7 +375,7 @@ def get_entries(
             SELECT
                 e.id,
                 e.entry_date,
-                strftime('%Y-%m', e.entry_date) AS month,
+                SUBSTR(e.entry_date, 1, 7) AS month,
                 e.company_id,
                 COALESCE(c.name, e.company_name) AS company_name,
                 e.description,
@@ -300,8 +388,16 @@ def get_entries(
             ORDER BY e.entry_date DESC, e.id DESC
             {limit_clause}
         """
-        rows = conn.execute(query, params).fetchall()
-        return [dict(r) for r in rows]
+        cursor.execute(query, tuple(params))
+        rows = cursor.fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            d["amount"] = float(d["amount"])
+            if d.get("created_at") is not None:
+                d["created_at"] = str(d["created_at"])
+            result.append(d)
+        return result
     finally:
         conn.close()
 
@@ -313,12 +409,14 @@ def get_all_entries(limit: Optional[int] = None) -> list[dict]:
 def get_available_months() -> list[str]:
     conn = get_connection()
     try:
-        rows = conn.execute("""
-            SELECT DISTINCT strftime('%Y-%m', entry_date) AS month
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT DISTINCT SUBSTR(entry_date, 1, 7) AS month
             FROM entries
             WHERE entry_date IS NOT NULL AND entry_date != ''
             ORDER BY month DESC
-        """).fetchall()
+        """)
+        rows = cursor.fetchall()
         return [r["month"] for r in rows if r["month"]]
     finally:
         conn.close()
@@ -327,29 +425,30 @@ def get_available_months() -> list[str]:
 def _format_summary_row(row, extra_fields: dict) -> dict:
     deb = float(row["total_debit"] or 0.0)
     cred = float(row["total_credit"] or 0.0)
-    result = {
+    return {
         **extra_fields,
         "total_debit": round(deb, 2),
         "total_credit": round(cred, 2),
         "total_entries": int(row["total_entries"] or 0),
     }
-    return result
 
 
 def get_monthly_summary():
     """Returns month-wise Debit, Credit, and grand totals."""
     conn = get_connection()
     try:
-        rows = conn.execute("""
+        cursor = conn.cursor()
+        cursor.execute("""
             SELECT
-                strftime('%Y-%m', entry_date) AS month,
+                SUBSTR(entry_date, 1, 7) AS month,
                 SUM(CASE WHEN amount_type = 'debit' THEN amount ELSE 0 END) AS total_debit,
                 SUM(CASE WHEN amount_type = 'credit' THEN amount ELSE 0 END) AS total_credit,
                 COUNT(*) AS total_entries
             FROM entries
-            GROUP BY strftime('%Y-%m', entry_date)
+            GROUP BY SUBSTR(entry_date, 1, 7)
             ORDER BY month DESC
-        """).fetchall()
+        """)
+        rows = cursor.fetchall()
 
         summary = []
         grand_total_debit = 0.0
@@ -378,13 +477,14 @@ def get_month_totals(month: Optional[str] = None) -> dict:
     """Returns Total Debit, Total Credit, and entry count for a specific month (or all months if month is None/'all')."""
     conn = get_connection()
     try:
+        cursor = conn.cursor()
         params = []
         where_clause = ""
         if month and month != "all":
-            where_clause = "WHERE strftime('%Y-%m', entry_date) = ?"
+            where_clause = f"WHERE SUBSTR(entry_date, 1, 7) = {PH}"
             params.append(month.strip())
 
-        row = conn.execute(
+        cursor.execute(
             f"""
             SELECT
                 COALESCE(SUM(CASE WHEN amount_type = 'debit' THEN amount ELSE 0 END), 0) AS total_debit,
@@ -393,8 +493,9 @@ def get_month_totals(month: Optional[str] = None) -> dict:
             FROM entries
             {where_clause}
             """,
-            params,
-        ).fetchone()
+            tuple(params),
+        )
+        row = cursor.fetchone()
 
         return {
             "total_debit": round(float(row["total_debit"] or 0.0), 2),
@@ -409,13 +510,14 @@ def get_month_company_breakdown(month: Optional[str] = None) -> list[dict]:
     """Returns company-wise Debit and Credit breakdown for a specific month (or all months if month is None/'all')."""
     conn = get_connection()
     try:
+        cursor = conn.cursor()
         params = []
         where_clause = ""
         if month and month != "all":
-            where_clause = "WHERE strftime('%Y-%m', e.entry_date) = ?"
+            where_clause = f"WHERE SUBSTR(e.entry_date, 1, 7) = {PH}"
             params.append(month.strip())
 
-        rows = conn.execute(
+        cursor.execute(
             f"""
             SELECT
                 e.company_id,
@@ -427,17 +529,21 @@ def get_month_company_breakdown(month: Optional[str] = None) -> list[dict]:
             LEFT JOIN companies c ON e.company_id = c.id
             {where_clause}
             GROUP BY e.company_id, COALESCE(c.name, e.company_name)
-            ORDER BY (total_debit + total_credit) DESC, company_name COLLATE NOCASE ASC
+            ORDER BY
+                (COALESCE(SUM(CASE WHEN e.amount_type = 'debit' THEN e.amount ELSE 0 END), 0)
+                 + COALESCE(SUM(CASE WHEN e.amount_type = 'credit' THEN e.amount ELSE 0 END), 0)) DESC,
+                LOWER(COALESCE(c.name, e.company_name)) ASC
             """,
-            params,
-        ).fetchall()
+            tuple(params),
+        )
+        rows = cursor.fetchall()
 
         return [
             _format_summary_row(
                 row,
                 {
                     "month": month or "all",
-                    "company_id": row["company_id"],
+                    "company_id": int(row["company_id"]),
                     "company_name": row["company_name"],
                 },
             )
@@ -451,10 +557,10 @@ def get_month_company_all_rows() -> list[dict]:
     """Returns (month, company) rows across all months for CSV export."""
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
+        cursor = conn.cursor()
+        cursor.execute("""
             SELECT
-                strftime('%Y-%m', e.entry_date) AS month,
+                SUBSTR(e.entry_date, 1, 7) AS month,
                 e.company_id,
                 COALESCE(c.name, e.company_name) AS company_name,
                 SUM(CASE WHEN e.amount_type = 'debit' THEN e.amount ELSE 0 END) AS total_debit,
@@ -462,17 +568,21 @@ def get_month_company_all_rows() -> list[dict]:
                 COUNT(*) AS total_entries
             FROM entries e
             LEFT JOIN companies c ON e.company_id = c.id
-            GROUP BY strftime('%Y-%m', e.entry_date), e.company_id, COALESCE(c.name, e.company_name)
-            ORDER BY month DESC, (total_debit + total_credit) DESC, company_name COLLATE NOCASE ASC
-            """
-        ).fetchall()
+            GROUP BY SUBSTR(e.entry_date, 1, 7), e.company_id, COALESCE(c.name, e.company_name)
+            ORDER BY
+                month DESC,
+                (COALESCE(SUM(CASE WHEN e.amount_type = 'debit' THEN e.amount ELSE 0 END), 0)
+                 + COALESCE(SUM(CASE WHEN e.amount_type = 'credit' THEN e.amount ELSE 0 END), 0)) DESC,
+                LOWER(COALESCE(c.name, e.company_name)) ASC
+        """)
+        rows = cursor.fetchall()
 
         return [
             _format_summary_row(
                 row,
                 {
                     "month": row["month"] or "Unknown",
-                    "company_id": row["company_id"],
+                    "company_id": int(row["company_id"]),
                     "company_name": row["company_name"],
                 },
             )
@@ -486,7 +596,8 @@ def get_company_summary():
     """Returns company-wise Debit, Credit, and grand totals across all companies."""
     conn = get_connection()
     try:
-        rows = conn.execute("""
+        cursor = conn.cursor()
+        cursor.execute("""
             SELECT
                 c.id AS company_id,
                 c.name AS company_name,
@@ -497,8 +608,12 @@ def get_company_summary():
             FROM companies c
             LEFT JOIN entries e ON e.company_id = c.id
             GROUP BY c.id, c.name
-            ORDER BY (total_debit + total_credit) DESC, c.name COLLATE NOCASE ASC
-        """).fetchall()
+            ORDER BY
+                (COALESCE(SUM(CASE WHEN e.amount_type = 'debit' THEN e.amount ELSE 0 END), 0)
+                 + COALESCE(SUM(CASE WHEN e.amount_type = 'credit' THEN e.amount ELSE 0 END), 0)) DESC,
+                LOWER(c.name) ASC
+        """)
+        rows = cursor.fetchall()
 
         companies = []
         grand_debit = 0.0
@@ -507,7 +622,7 @@ def get_company_summary():
             item = _format_summary_row(
                 row,
                 {
-                    "company_id": row["company_id"],
+                    "company_id": int(row["company_id"]),
                     "company_name": row["company_name"],
                     "last_entry_date": row["last_entry_date"],
                 },
@@ -530,8 +645,9 @@ def get_company_summary():
 def get_company_detail(company_id: int) -> Optional[dict]:
     conn = get_connection()
     try:
-        row = conn.execute(
-            """
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""
             SELECT
                 c.id AS company_id,
                 c.name AS company_name,
@@ -540,16 +656,17 @@ def get_company_detail(company_id: int) -> Optional[dict]:
                 COUNT(e.id) AS total_entries
             FROM companies c
             LEFT JOIN entries e ON e.company_id = c.id
-            WHERE c.id = ?
+            WHERE c.id = {PH}
             GROUP BY c.id, c.name
             """,
             (company_id,),
-        ).fetchone()
+        )
+        row = cursor.fetchone()
         if not row:
             return None
         return _format_summary_row(
             row,
-            {"company_id": row["company_id"], "company_name": row["company_name"]},
+            {"company_id": int(row["company_id"]), "company_name": row["company_name"]},
         )
     finally:
         conn.close()
@@ -558,20 +675,22 @@ def get_company_detail(company_id: int) -> Optional[dict]:
 def get_company_monthly_breakdown(company_id: int) -> list[dict]:
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""
             SELECT
-                strftime('%Y-%m', entry_date) AS month,
+                SUBSTR(entry_date, 1, 7) AS month,
                 SUM(CASE WHEN amount_type = 'debit' THEN amount ELSE 0 END) AS total_debit,
                 SUM(CASE WHEN amount_type = 'credit' THEN amount ELSE 0 END) AS total_credit,
                 COUNT(*) AS total_entries
             FROM entries
-            WHERE company_id = ?
-            GROUP BY strftime('%Y-%m', entry_date)
+            WHERE company_id = {PH}
+            GROUP BY SUBSTR(entry_date, 1, 7)
             ORDER BY month DESC
             """,
             (company_id,),
-        ).fetchall()
+        )
+        rows = cursor.fetchall()
         return [
             _format_summary_row(row, {"month": row["month"] or "Unknown"})
             for row in rows

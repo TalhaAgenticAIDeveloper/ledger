@@ -59,6 +59,15 @@
         </div>
         {% endif %}
 
+        {% if not is_persistent %}
+        <div class="bg-amber-50 border border-amber-300 text-amber-900 px-4 py-3 rounded-xl flex items-start gap-3 shadow-sm text-xs sm:text-sm">
+            <i class="fa-solid fa-database text-amber-600 text-base mt-0.5"></i>
+            <div>
+                <strong>Temporary Storage Mode:</strong> Add <code>DATABASE_URL</code> (or <code>POSTGRES_URL</code>) in Vercel Environment Variables to save and delete entries permanently across restarts.
+            </div>
+        </div>
+        {% endif %}
+
         <!-- Top Month Selector Bar -->
         <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:px-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div class="flex items-center gap-3">
@@ -387,7 +396,7 @@
 
     <!-- Footer -->
     <footer class="bg-white border-t border-slate-200 py-3 text-center text-xs text-slate-400">
-        Ledger Bookkeeping App &bull; Local SQLite Storage &bull; Path: <span class="font-mono text-slate-500">D:\ledger</span>
+        Ledger Bookkeeping App &bull; {{ storage_mode }} Storage
     </footer>
 
     <script>

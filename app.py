@@ -87,6 +87,8 @@ async def index(
             "company_rows": company_rows,
             "companies": companies,
             "open_company_id": _parse_optional_int(open_company_id),
+            "is_persistent": database.is_persistent_storage(),
+            "storage_mode": "PostgreSQL" if database.USE_POSTGRES else "SQLite",
             "message": message,
             "error": error,
         }
@@ -98,6 +100,8 @@ async def index(
 async def health_check():
     return {
         "status": "ok",
+        "storage_mode": "postgresql" if database.USE_POSTGRES else "sqlite",
+        "persistent": database.is_persistent_storage(),
         "db_path": database.DB_PATH,
         "template_exists": os.path.exists(os.path.join(BASE_DIR, "templates", "index.html")),
     }
