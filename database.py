@@ -17,7 +17,8 @@ def _resolve_db_path() -> str:
     if os.environ.get("VERCEL") or not os.access(BASE_DIR, os.W_OK):
         tmp_db = os.path.join(tempfile.gettempdir(), "ledger.db")
         if not os.path.exists(tmp_db) and os.path.exists(BUNDLED_DB_PATH):
-            shutil.copy2(BUNDLED_DB_PATH, tmp_db)
+            shutil.copyfile(BUNDLED_DB_PATH, tmp_db)
+            os.chmod(tmp_db, 0o644)
         return tmp_db
 
     return BUNDLED_DB_PATH

@@ -76,8 +76,7 @@ async def index(
     company_rows = database.get_month_company_breakdown(active_month)
     companies = database.get_all_companies()
 
-    return templates.TemplateResponse(
-        "index.html",
+    html_content = templates.get_template("index.html").render(
         {
             "request": request,
             "today": date.today().isoformat(),
@@ -90,8 +89,18 @@ async def index(
             "open_company_id": _parse_optional_int(open_company_id),
             "message": message,
             "error": error,
-        },
+        }
     )
+    return HTMLResponse(content=html_content)
+
+
+@app.get("/api/health", response_class=JSONResponse)
+async def health_check():
+    return {
+        "status": "ok",
+        "db_path": database.DB_PATH,
+        "template_exists": os.path.exists(os.path.join(BASE_DIR, "templates", "index.html")),
+    }
 
 
 @app.get("/api/company-entries", response_class=JSONResponse)
