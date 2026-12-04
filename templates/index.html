@@ -40,7 +40,7 @@
 
         <!-- Notifications -->
         {% if message %}
-        <div id="alertBox" class="bg-emerald-50 border border-emerald-300 text-emerald-800 px-4 py-3 rounded-xl flex items-center justify-between gap-3 shadow-sm">
+        <div id="alertBox" class="transition-opacity duration-300 bg-emerald-50 border border-emerald-300 text-emerald-800 px-4 py-3 rounded-xl flex items-center justify-between gap-3 shadow-sm">
             <div class="flex items-center gap-2 font-medium text-xs sm:text-sm">
                 <i class="fa-solid fa-circle-check text-emerald-600 text-base sm:text-lg shrink-0"></i>
                 <span>{{ message }}</span>
@@ -50,7 +50,7 @@
         {% endif %}
 
         {% if error %}
-        <div id="errorBox" class="bg-red-50 border border-red-300 text-red-800 px-4 py-3 rounded-xl flex items-center justify-between gap-3 shadow-sm">
+        <div id="errorBox" class="transition-opacity duration-300 bg-red-50 border border-red-300 text-red-800 px-4 py-3 rounded-xl flex items-center justify-between gap-3 shadow-sm">
             <div class="flex items-center gap-2 font-medium text-xs sm:text-sm">
                 <i class="fa-solid fa-triangle-exclamation text-red-600 text-base sm:text-lg shrink-0"></i>
                 <span>{{ error }}</span>
@@ -650,7 +650,26 @@
             }
         });
 
+        function autoDismissNotifications() {
+            ['alertBox', 'errorBox'].forEach(id => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                setTimeout(() => {
+                    el.classList.add('opacity-0');
+                    setTimeout(() => el.remove(), 300);
+                }, 5000);
+            });
+
+            const url = new URL(window.location.href);
+            if (url.searchParams.has('message') || url.searchParams.has('error')) {
+                url.searchParams.delete('message');
+                url.searchParams.delete('error');
+                window.history.replaceState({}, '', url.pathname + url.search);
+            }
+        }
+
         toggleNewCompanyInput();
+        autoDismissNotifications();
         if (AUTO_OPEN_COMPANY_ID) {
             openCompanyPopup(AUTO_OPEN_COMPANY_ID);
         }
